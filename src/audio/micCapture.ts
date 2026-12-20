@@ -21,23 +21,6 @@ function createAudioContext16k(): AudioContext {
   }
 }
 
-/** Linearly resamples mono float audio to 16 kHz when the browser ignores sampleRate: 16000. */
-function to16k(input: Float32Array, fromRate: number): Float32Array {
-  if (fromRate === 16000) return input;
-  const ratio = fromRate / 16000;
-  const outLen = Math.floor(input.length / ratio);
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    const pos = i * ratio;
-    const idx = Math.floor(pos);
-    const frac = pos - idx;
-    const a = input[idx] ?? 0;
-    const b = input[Math.min(idx + 1, input.length - 1)] ?? a;
-    out[i] = a + (b - a) * frac;
-  }
-  return out;
-}
-
 export class MicCapture {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
@@ -58,20 +41,38 @@ export class MicCapture {
     }
     const src = this.ctx.createMediaStreamSource(this.stream);
     this.node = new AudioWorkletNode(this.ctx, "netra-tap");
-    const sampleRate = this.ctx.sampleRate;
+    const step = this.ctx.sampleRate / 16000;
+    let phase = 0;
+    let prev = 0;
     let buf = new Int16Array(CHUNK_SAMPLES);
     let n = 0;
-    this.node.port.onmessage = (e: MessageEvent<Float32Array>) => {
-      const f = to16k(e.data, sampleRate);
-      for (let i = 0; i < f.length; i++) {
-        const s = Math.max(-1, Math.min(1, f[i]));
-        buf[n++] = s < 0 ? s * 0x8000 : s * 0x7fff;
-        if (n === CHUNK_SAMPLES) {
-          onChunk(buf);
-          buf = new Int16Array(CHUNK_SAMPLES);
-          n = 0;
-        }
+    const pushSample = (s: number) => {
+      const clamped = Math.max(-1, Math.min(1, s));
+      buf[n++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+      if (n === CHUNK_SAMPLES) {
+        onChunk(buf);
+        buf = new Int16Array(CHUNK_SAMPLES);
+        n = 0;
       }
+    };
+    this.node.port.onmessage = (e: MessageEvent<Float32Array>) => {
+      const f = e.data;
+      if (!f.length) return;
+      if (step === 1) {
+        for (let i = 0; i < f.length; i++) pushSample(f[i]);
+        return;
+      }
+      // Continuous linear resampling across 128-sample worklet blocks without dropping boundary samples.
+      while (phase < f.length) {
+        const idx = Math.floor(phase);
+        const frac = phase - idx;
+        const a = idx < 0 ? prev : f[idx];
+        const b = idx + 1 < f.length ? f[idx + 1] : a;
+        pushSample(a + (b - a) * frac);
+        phase += step;
+      }
+      phase -= f.length;
+      prev = f[f.length - 1];
     };
     src.connect(this.node); // not connected to destination: no mic feedback
   }

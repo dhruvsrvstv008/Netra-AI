@@ -140,6 +140,7 @@ export default function App() {
   const [walkMode, setWalkMode] = useState(storedWalkMode);
   const [debug, setDebug] = useState(true);
   const [liveState, setLiveState] = useState<LiveState>("off");
+  const [wakePaused, setWakePaused] = useState(false);
   const [routeInfo, setRouteInfo] = useState("");
   const [wakeOn, setWakeOn] = useState(() => {
     try {
@@ -674,14 +675,14 @@ export default function App() {
     const langNow = langRef.current;
     setStatus(langNow === "hi" ? "सवाल सुन रहा है।" : "Listening for your question.");
     phoneHaptics.pulse("listening");
-    owwRef.current?.setPaused(true);
+    setWakePaused(true);
     let heard = "";
     try {
       // Do not stop early on a keyword: Chrome ends this single utterance when the
       // user finishes, then the local router can answer from the current frame.
       heard = await listenOnce(SPEECH_LANG[langNow], CONFIG.voice.listenMs, /$a/);
     } finally {
-      if (!live.active) owwRef.current?.setPaused(false);
+      setWakePaused(false);
     }
     if (!heard) {
       const text = langNow === "hi" ? "मुझे सवाल सुनाई नहीं दिया।" : "I did not hear a question.";
@@ -712,12 +713,12 @@ export default function App() {
     const langNow = langRef.current;
     setStatus(langNow === "hi" ? "स्थानीय कमांड सुन रहा है।" : "Listening for a local command.");
     phoneHaptics.pulse("listening");
-    owwRef.current?.setPaused(true);
+    setWakePaused(true);
     let heard = "";
     try {
       heard = await listenOnce(SPEECH_LANG[langNow], CONFIG.voice.listenMs);
     } finally {
-      if (!live.active) owwRef.current?.setPaused(false);
+      setWakePaused(false);
     }
     if (!heard) {
       const text = langNow === "hi" ? "मुझे कमांड सुनाई नहीं दी।" : "I did not hear a command.";
@@ -938,12 +939,17 @@ export default function App() {
     else void talkRef.current();
   }, []);
 
-  // "Hey Netra" (toggle in the debug bar). First choice: the trained on-device model. If its files are not
-  // installed, fall back to the simple speech-recognition version below.
+  // "Hey Netra" (toggle in the debug bar). Prefer Chrome speech recognition when online & supported so
+  // the 3 wake ONNX models do not contend with YOLO26 on the shared ORT queue; fall back to the
+  // on-device model when offline or when SpeechRecognition is unavailable.
   useEffect(() => {
     if (!running || !wakeOn) {
       setTrainedWake(null);
       setWakeInfo("off");
+      return;
+    }
+    if (speechWakeSupported() && navigator.onLine) {
+      setTrainedWake(false);
       return;
     }
     let cancelled = false;
@@ -972,15 +978,15 @@ export default function App() {
     };
   }, [running, wakeOn, onWake]);
 
-  // The trained model stops listening while a voice session is open (the session uses the same microphone stream).
+  // The trained model stops listening while a voice session or Ask Netra listen is open.
   useEffect(() => {
-    owwRef.current?.setPaused(liveState !== "off");
-  }, [liveState]);
+    owwRef.current?.setPaused(liveState !== "off" || wakePaused);
+  }, [liveState, wakePaused]);
 
-  // Fallback: Chrome's speech recognition looks for the phrase. Paused while a voice session is open.
+  // Fallback: Chrome's speech recognition looks for the phrase. Paused while a voice session or Ask Netra listen is open.
   useEffect(() => {
     if (trainedWake !== false) return;
-    if (!running || !wakeOn || liveState !== "off") {
+    if (!running || !wakeOn || liveState !== "off" || wakePaused) {
       setWakeInfo(!wakeOn ? "off" : running ? "paused" : "off");
       return;
     }
@@ -991,7 +997,7 @@ export default function App() {
     });
     setWakeInfo(handle ? "listening (speech recognition)" : "off (not supported)");
     return () => handle?.stop();
-  }, [trainedWake, running, wakeOn, liveState, announce, onWake]);
+  }, [trainedWake, running, wakeOn, liveState, wakePaused, announce, onWake]);
 
   const toggleWake = useCallback((on: boolean) => {
     setWakeOn(on);
