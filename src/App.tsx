@@ -105,15 +105,15 @@ export default function App() {
   const lastFrameRef = useRef({ at: 0, time: -1 });
   /** True from camera loss until the camera is back; the loop skips detection meanwhile so stale frames can't buzz. */
   const cameraLostRef = useRef(false);
-  const recoverCameraRef = useRef<() => Promise<void>>(async () => {});
-  const checkCameraRef = useRef<() => Promise<void>>(async () => {});
+  const recoverCameraRef = useRef<() => Promise<void>>(async () => { });
+  const checkCameraRef = useRef<() => Promise<void>>(async () => { });
   const checkingCameraRef = useRef(false);
   /** What the flashlight is actually doing. Kept in a ref so camera recovery can switch it back on. */
   const torchOnRef = useRef(false);
   const announcerRef = useRef(new Announcer());
   const langRef = useRef<Lang>(storedLang() ?? "en");
   const langChoiceRef = useRef<((l: Lang) => void) | null>(null);
-  const startLiveRef = useRef<(initialText?: string, opts?: { fromWake?: boolean }) => Promise<void>>(async () => {});
+  const startLiveRef = useRef<(initialText?: string, opts?: { fromWake?: boolean }) => Promise<void>>(async () => { });
   /** The last touch-explored control. A second tap on that exact control activates it. */
   const exploredControlRef = useRef<{ label: string; until: number; timer: number } | null>(null);
 
@@ -490,7 +490,7 @@ export default function App() {
     checkingCameraRef.current = true;
     try {
       const video = videoRef.current!;
-      if (video.paused) void video.play().catch(() => {});
+      if (video.paused) void video.play().catch(() => { });
       const track = () => streamRef.current?.getVideoTracks()[0];
       const alive = () => track()?.readyState === "live" && !track()?.muted;
       const t0 = performance.now();
@@ -644,13 +644,20 @@ export default function App() {
       onTranscript: (who, text) => setStatus(who === "user" ? `You: ${text}` : text),
       onError: (err) => {
         console.error("[live]", err);
+        const detail =
+          err instanceof Error
+            ? err.message
+            : typeof err === "object" && err !== null && "message" in err
+              ? String((err as { message: unknown }).message)
+              : String(err);
+        setRouteInfo(`live err: ${detail.slice(0, 80)}`);
         const text = describeScene(detectionsRef.current, w, h, langRef.current);
         if (silentFallback) {
-          setStatus(`${T().liveDown} ${text}`);
+          setStatus(`${T().liveDown} (${detail}) ${text}`);
           failChime();
           return;
         }
-        setStatus(text);
+        setStatus(`${text} (${detail})`);
         speak(`${T().liveDown} ${text}`, "query");
       },
       onClosed: () => setLiveState("off"),
@@ -667,9 +674,15 @@ export default function App() {
     const langNow = langRef.current;
     setStatus(langNow === "hi" ? "सवाल सुन रहा है।" : "Listening for your question.");
     phoneHaptics.pulse("listening");
-    // Do not stop early on a keyword: Chrome ends this single utterance when the
-    // user finishes, then the local router can answer from the current frame.
-    const heard = await listenOnce(SPEECH_LANG[langNow], CONFIG.voice.listenMs, /$a/);
+    owwRef.current?.setPaused(true);
+    let heard = "";
+    try {
+      // Do not stop early on a keyword: Chrome ends this single utterance when the
+      // user finishes, then the local router can answer from the current frame.
+      heard = await listenOnce(SPEECH_LANG[langNow], CONFIG.voice.listenMs, /$a/);
+    } finally {
+      if (!live.active) owwRef.current?.setPaused(false);
+    }
     if (!heard) {
       const text = langNow === "hi" ? "मुझे सवाल सुनाई नहीं दिया।" : "I did not hear a question.";
       const why = lastListenError();
@@ -699,10 +712,17 @@ export default function App() {
     const langNow = langRef.current;
     setStatus(langNow === "hi" ? "स्थानीय कमांड सुन रहा है।" : "Listening for a local command.");
     phoneHaptics.pulse("listening");
-    const heard = await listenOnce(SPEECH_LANG[langNow], CONFIG.voice.listenMs);
+    owwRef.current?.setPaused(true);
+    let heard = "";
+    try {
+      heard = await listenOnce(SPEECH_LANG[langNow], CONFIG.voice.listenMs);
+    } finally {
+      if (!live.active) owwRef.current?.setPaused(false);
+    }
     if (!heard) {
       const text = langNow === "hi" ? "मुझे कमांड सुनाई नहीं दी।" : "I did not hear a command.";
-      setStatus(text);
+      const why = lastListenError();
+      setStatus(why ? `${text} (${why})` : text);
       speak(text, "query");
       return;
     }
