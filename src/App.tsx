@@ -923,19 +923,28 @@ export default function App() {
   useEffect(() => {
     if (!running || !wakeOn) {
       setTrainedWake(null);
+      setWakeInfo("off");
       return;
     }
     let cancelled = false;
+    setWakeInfo("loading…");
     void startOwwWake(
       onWake,
       (s) => setWakeScore(Math.round(s * 100) / 100),
       (ms) => setWakeLag(ms),
-    ).then((handle) => {
-      if (cancelled) return handle?.stop();
-      owwRef.current = handle;
-      setTrainedWake(handle !== null);
-      if (handle) setWakeInfo("listening (on-device model)");
-    });
+    )
+      .then((handle) => {
+        if (cancelled) return handle?.stop();
+        owwRef.current = handle;
+        setTrainedWake(handle !== null);
+        if (handle) setWakeInfo("listening (on-device model)");
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        console.warn("[wake] on-device model failed, falling back to speech recognition", err);
+        owwRef.current = null;
+        setTrainedWake(false);
+      });
     return () => {
       cancelled = true;
       owwRef.current?.stop();

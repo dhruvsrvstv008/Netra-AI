@@ -56,7 +56,12 @@ export class OwwModel {
 
   /** Loads the three models, or returns null if their files are not installed. */
   static async load(): Promise<OwwModel | null> {
-    if (!(await exists(`${BASE}hey_netra.onnx`)) || !(await exists(`${BASE}melspectrogram.onnx`))) return null;
+    const [hasHead, hasMel, hasEmb] = await Promise.all([
+      exists(`${BASE}hey_netra.onnx`),
+      exists(`${BASE}melspectrogram.onnx`),
+      exists(`${BASE}embedding_model.onnx`),
+    ]);
+    if (!hasHead || !hasMel || !hasEmb) return null;
     const ort = await import("onnxruntime-web");
     ort.env.wasm.wasmPaths = "/ort/";
     const opts: OrtNs.InferenceSession.SessionOptions = { executionProviders: ["wasm"], graphOptimizationLevel: "all" };
